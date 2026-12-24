@@ -655,6 +655,7 @@ function Giro-Rotazione($Fonte) {
 function Quante-Arretrate([DateTimeOffset]$Ultima, [int]$Ogni) {
     if ($Ultima -eq [DateTimeOffset]::MinValue) { return 1 }
     $passati = ([DateTimeOffset]::Now - $Ultima).TotalMinutes
+    if ($passati -gt 1440) { return 1 }   # fermo da piu' di un giorno: riparto con una sola, niente raffiche
     return [int][Math]::Min(3, [Math]::Max(1, [Math]::Floor(($passati + 3) / $Ogni)))
 }
 
@@ -671,11 +672,15 @@ function Avanza-Orario([DateTimeOffset]$Ultima, [int]$Ogni, [int]$Fatte) {
 # Sceglie e pubblica UNA offerta a rotazione. $true se ha pubblicato.
 function Una-Rotazione($Fonte, $pagine, $minimo) {
     $riserva = New-Object System.Collections.Generic.List[object]   # giochi adatti ma gia' usciti di recente
+    $letti = 0
     for ($tentativo = 1; $tentativo -le 3; $tentativo++) {
         $url = [string]$pagine[$script:RotIndice % $pagine.Count]
         $script:RotIndice = ($script:RotIndice + 1) % 100000
         try { $giochi = @(Leggi-Catalogo $url) }
         catch { Scrivi-Log "[$($Fonte.id)] non riesco a leggere $url : $($_.Exception.Message)" 'Yellow'; continue }
+        $letti += $giochi.Count
+        # Catalogo vuoto (Allkeyshop non scrive piu' i giochi nella pagina): inutile provare altri elenchi
+        if ($giochi.Count -eq 0) { break }
         $adatti = @($giochi | Where-Object {
             $_.Disponibile -and $_.Link -and ((Leggi-Numero $_.Prezzo) -gt 0) -and
             ((Leggi-Numero $_.Sconto) -ge $minimo) -and ($_.Nome -notmatch '\bAccount\b')
@@ -694,6 +699,51 @@ function Una-Rotazione($Fonte, $pagine, $minimo) {
             $d
         } } | Select-Object -First 1
         Pubblica-Rotazione $Fonte $scelto 'giochi nuovi finiti, ripubblico quello uscito da piu tempo'
+        return $true
+    }
+    if ($letti -eq 0) { return (Una-RotazioneDaOfferte $Fonte $minimo) }
+    return $false
+}
+
+# Da meta' dicembre 2026 Allkeyshop non scrive piu' i giochi nelle pagine del catalogo (li carica
+# dalla sua /api, che il robots.txt chiede di non usare). Allora prendo i giochi dalle offerte che
+# pubblica Allkeyshop (feed "deals") e leggo prezzo e sconto attuali dalla pagina di ogni gioco.
+function Una-RotazioneDaOfferte($Fonte, $minimo) {
+    $feed = [string]$Fonte.feed_riserva
+    if (-not $feed) { $feed = 'https://www.allkeyshop.com/blog/category/news/deals-by-allkeyshop/feed/' }
+    try { $voci = @(Leggi-Feed $feed) }
+    catch { Scrivi-Log "[$($Fonte.id)] non riesco a leggere le offerte Allkeyshop: $($_.Exception.Message)" 'Yellow'; return $false }
+    $adesso = [DateTimeOffset]::Now.ToString('o', $Invariante)
+    # Prima gli articoli mai usati (dal piu' recente), poi quelli usati da piu' tempo
+    $nuovi  = @($voci | Where-Object { -not $script:RotGiochi.ContainsKey('feed:' + $_.Link) } | Sort-Object -Property Data -Descending)
+    $usati  = @($voci | Where-Object { $script:RotGiochi.ContainsKey('feed:' + $_.Link) } | Sort-Object -Property @{ Expression = {
+        $d = [DateTimeOffset]::MinValue
+        [void][DateTimeOffset]::TryParse([string]$script:RotGiochi['feed:' + $_.Link], $Invariante, [Globalization.DateTimeStyles]::None, [ref]$d)
+        $d
+    } })
+    $provati = 0
+    foreach ($v in (@($nuovi) + @($usati))) {
+        if ($provati -ge 3) { break }
+        $provati++
+        $info = $null
+        try { $info = Dettagli-Offerta $v } catch { Scrivi-Log "[$($Fonte.id)] $($v.Titolo): pagina del gioco non leggibile" 'Yellow' }
+        $script:RotGiochi['feed:' + $v.Link] = $adesso   # provato: non lo riprovo subito
+        if (-not $info) { continue }
+        $prezzo = $info.Prezzo
+        if (-not $prezzo) { $prezzo = $info.DaPrezzo }
+        $sconto = Leggi-Numero $info.Sconto
+        if ($null -eq (Leggi-Numero $prezzo)) { continue }
+        if ($minimo -gt 0 -and ($null -eq $sconto -or $sconto -lt $minimo)) {
+            Scrivi-Log "[$($Fonte.id)] $($info.Nome): sconto troppo basso, provo un altro gioco"
+            continue
+        }
+        $immagine = $v.Immagine
+        if (-not $immagine) { $immagine = $info.Copertina }
+        $gioco = [pscustomobject]@{
+            Nome = $info.Nome; Link = $info.Link; Prezzo = $prezzo; Negozio = $info.Negozio; Sconto = $info.Sconto
+            Piattaforma = ''; Codice = ''; Minimo = $null; Edizione = ''; Immagine = $immagine; Disponibile = $true
+        }
+        Pubblica-Rotazione $Fonte $gioco 'offerta del momento (dalle offerte Allkeyshop)'
         return $true
     }
     return $false
