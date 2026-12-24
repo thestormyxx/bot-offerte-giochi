@@ -723,7 +723,7 @@ function Una-RotazioneDaOfferte($Fonte, $minimo) {
     } })
     $provati = 0
     foreach ($v in (@($nuovi) + @($usati))) {
-        if ($provati -ge 3) { break }
+        if ($provati -ge 6) { break }
         $provati++
         $info = $null
         try { $info = Dettagli-Offerta $v } catch { Scrivi-Log "[$($Fonte.id)] $($v.Titolo): pagina del gioco non leggibile" 'Yellow' }
@@ -733,8 +733,10 @@ function Una-RotazioneDaOfferte($Fonte, $minimo) {
         if (-not $prezzo) { $prezzo = $info.DaPrezzo }
         $sconto = Leggi-Numero $info.Sconto
         if ($null -eq (Leggi-Numero $prezzo)) { continue }
-        if ($minimo -gt 0 -and ($null -eq $sconto -or $sconto -lt $minimo)) {
-            Scrivi-Log "[$($Fonte.id)] $($info.Nome): sconto troppo basso, provo un altro gioco"
+        # Sono offerte scelte da Allkeyshop: se lo sconto non e' scritto le pubblico lo stesso,
+        # scarto solo quelle con uno sconto scritto e piu' basso del minimo
+        if ($minimo -gt 0 -and $null -ne $sconto -and $sconto -lt $minimo) {
+            Scrivi-Log ("[{0}] {1}: sconto {2}% sotto il minimo, provo un altro gioco" -f $Fonte.id, $info.Nome, [Math]::Round($sconto))
             continue
         }
         $immagine = $v.Immagine
